@@ -1,0 +1,149 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Get a free hosted Postgres database in seconds: `npx create-db`
+
+generator client {
+  provider = "prisma-client"
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// --- ENUMS ---
+enum Role {
+  ADMIN
+  EMPLOYEE
+}
+
+enum OrderStatus {
+  PENDING // Pendiente de asignar o entregar
+  ASSIGNED // Asignado a un empleado
+  DELIVERED // Entregado al cliente (en uso)
+  TO_PICK_UP // Listo para recoger
+  COMPLETED // Recogido y devuelto al inventario
+  CANCELLED // Cancelado
+}
+
+// --- MODELOS ---
+
+model Business {
+  id        String   @id @default(uuid())
+  name      String
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users    User[]
+  clients  Client[]
+  products Product[]
+  orders   Order[]
+}
+
+model User {
+  id         String   @id @default(uuid())
+  businessId String
+  name       String
+  email      String   @unique
+  password   String
+  role       Role     @default(EMPLOYEE)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  business Business @relation(fields: [businessId], references: [id])
+  orders   Order[]  @relation("AssignedOrders")
+}
+
+model Client {
+  id         String   @id @default(uuid())
+  businessId String
+  name       String
+  phone      String?
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  business  Business  @relation(fields: [businessId], references: [id])
+  addresses Address[]
+  orders    Order[]
+}
+
+model Address {
+  id        String   @id @default(uuid())
+  clientId  String
+  street    String
+  city      String?
+  state     String?
+  zipCode   String?
+  latitude  Float? // Guardar coordenadas para Google Maps
+  longitude Float?
+  createdAt DateTime @default(now())
+
+  client Client  @relation(fields: [clientId], references: [id])
+  orders Order[]
+}
+
+model Product {
+  id          String   @id @default(uuid())
+  businessId  String
+  name        String // ej. "Silla plegable", "Mesa redonda"
+  description String?
+  imageUrl    String? // URL de la imagen guardada en AWS S3
+  stock       Int      @default(0) // Cantidad total disponible
+  basePrice   Float // Precio base de renta
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  business     Business      @relation(fields: [businessId], references: [id])
+  pricingRules PricingRule[]
+  orderItems   OrderItem[]
+}
+
+model PricingRule {
+  id           String @id @default(uuid())
+  productId    String
+  minQuantity  Int // "Si lleva más de X..."
+  pricePerUnit Float // "...el precio unitario es Y"
+
+  product Product @relation(fields: [productId], references: [id])
+}
+
+model Order {
+  id           String  @id @default(uuid())
+  businessId   String
+  clientId     String
+  assignedToId String? // Empleado asignado (puede ser null inicialmente)
+  addressId    String
+
+  status OrderStatus @default(PENDING)
+
+  startDate DateTime // Cuándo inicia la renta
+  endDate   DateTime // Cuándo termina la renta
+
+  calculatedTotal Float // El total según las reglas de precio
+  adjustedTotal   Float? // Si el admin le cambia el precio manualmente
+  amountPaid      Float  @default(0) // Anticipo o cantidad pagada hasta ahora
+
+  deliveryPhotoUrl String? // Foto de evidencia al entregar
+  observations     String? // Texto para mermas, daños o detalles extra
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  business   Business    @relation(fields: [businessId], references: [id])
+  client     Client      @relation(fields: [clientId], references: [id])
+  assignedTo User?       @relation("AssignedOrders", fields: [assignedToId], references: [id])
+  address    Address     @relation(fields: [addressId], references: [id])
+  items      OrderItem[]
+}
+
+model OrderItem {
+  id        String @id @default(uuid())
+  orderId   String
+  productId String
+  quantity  Int
+  price     Float // Precio unitario cobrado al momento de crear la orden
+
+  order   Order   @relation(fields: [orderId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+}
