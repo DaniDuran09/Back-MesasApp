@@ -2,7 +2,7 @@
 
 Backend SaaS **multi-tenant** construido con **Node.js + TypeScript** y **PostgreSQL 16+** para la plataforma **SillitasApp** (gestión operativa de negocios de renta de sillas, mesas y mobiliario para eventos), integrando API REST para la app móvil, motor transaccional de inventario por rangos de fechas, colas con `pg-boss`, **WhatsApp Cloud API** y asistente de **IA con Tool Calling determinista**.
 
-> **Estado actual:** Base limpia de **Node.js + TypeScript** (`src/index.ts`) sin código ni esquema legacy, lista para instalar **Prisma**, elegir el framework HTTP (**Fastify** o **Express**) y construir los módulos desde cero siguiendo la especificación v1.0.
+> **Estado actual:** Backend funcional en **entorno de pruebas cerrado (\$0 USD)** con **Fastify + Prisma 7 + PostgreSQL 18 (RLS) + `pg-boss` + Swagger UI (`/docs`)**, listo para integrarse con la app móvil y migrar a producción solo cambiando variables de entorno.
 
 ---
 
@@ -95,6 +95,8 @@ Toda la especificación arquitectónica y funcional derivada de *SillitasApp —
 
 | Documento | Contenido |
 | :--- | :--- |
+| **[Guía de API para Frontend](./docs/API_FRONTEND.md)** | **Empieza aquí si eres de Frontend:** arranque rápido, usuarios de prueba, endpoints con payloads JSON, flujo de Presigned URLs, Outbox y códigos de error. |
+| **[Colección Postman / Thunder Client](./docs/SillitasApp.postman_collection.json)** | Colección importable con variables automáticas (`accessToken`, `orderId`, `productId`, etc.) para probar toda la API en 1 clic. *(También disponible Swagger UI en `http://localhost:3000/docs`)*. |
 | [Arquitectura del Backend y Módulos](./docs/ARQUITECTURA_BACKEND.md) | Diagrama general, monolito modular (10 módulos), stack objetivo, estructura de carpetas sugerida y alcance MVP vs. Post-MVP. |
 | [Modelo de Datos, Inventario y Concurrencia](./docs/MODELO_DATOS_Y_CONCURRENCIA.md) | Multi-tenancy con RLS, catálogo de entidades, máquina de estados del pedido, disponibilidad por rangos `[blocked_from, blocked_until]`, bloqueo `FOR UPDATE` y motor de precios. |
 | [WhatsApp Cloud API, Asistente de IA y Colas](./docs/WHATSAPP_IA_Y_COLAS.md) | Webhooks firmados (`X-Hub-Signature-256`), deduplicación por `wamid`, debounce con `pg-boss`, adaptador LLM agnóstico, las 7 tools y reglas de idempotencia/seguridad. |

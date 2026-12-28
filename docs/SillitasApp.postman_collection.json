@@ -1,0 +1,364 @@
+{
+  "info": {
+    "name": "SillitasApp Backend API (Pruebas Locales)",
+    "description": "Colección lista para importar en Postman, Insomnia o Thunder Client. Guarda automáticamente accessToken, productId, employeeId, vehicleId, orderId, fulfillmentId y fileKey.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:3000" },
+    { "key": "accessToken", "value": "" },
+    { "key": "refreshToken", "value": "" },
+    { "key": "productId", "value": "" },
+    { "key": "employeeId", "value": "" },
+    { "key": "vehicleId", "value": "" },
+    { "key": "orderId", "value": "" },
+    { "key": "fulfillmentId", "value": "" },
+    { "key": "fileKey", "value": "" },
+    { "key": "uploadUrl", "value": "" }
+  ],
+  "item": [
+    {
+      "name": "0. Healthcheck",
+      "request": {
+        "method": "GET",
+        "url": "{{baseUrl}}/health"
+      }
+    },
+    {
+      "name": "1. Auth & Usuarios",
+      "item": [
+        {
+          "name": "Login Admin (guarda token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.accessToken) pm.collectionVariables.set('accessToken', json.accessToken);",
+                  "if (json.refreshToken) pm.collectionVariables.set('refreshToken', json.refreshToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"admin@laestrella.test\",\n  \"password\": \"Admin123!\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "Login Chofer (guarda token)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.accessToken) pm.collectionVariables.set('accessToken', json.accessToken);",
+                  "if (json.refreshToken) pm.collectionVariables.set('refreshToken', json.refreshToken);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"email\": \"chofer@laestrella.test\",\n  \"password\": \"Chofer123!\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/auth/login"
+          }
+        },
+        {
+          "name": "Perfil Actual (/auth/me)",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/auth/me"
+          }
+        },
+        {
+          "name": "Listar Choferes (guarda employeeId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.users && json.users[0]) pm.collectionVariables.set('employeeId', json.users[0].id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/users?role=employee"
+          }
+        }
+      ]
+    },
+    {
+      "name": "2. Catálogo, Zonas y Flotilla",
+      "item": [
+        {
+          "name": "Listar Productos (guarda productId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.products && json.products[0]) pm.collectionVariables.set('productId', json.products[0].id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/catalog/products"
+          }
+        },
+        {
+          "name": "Crear Producto (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"sku\": \"SIL-CRO-01\",\n  \"name\": \"Silla Crossback Madera\",\n  \"category\": \"Sillas\",\n  \"totalQty\": 50,\n  \"dailyPrice\": 45,\n  \"bufferHours\": 4\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/catalog/products"
+          }
+        },
+        {
+          "name": "Listar Zonas de Flete",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/catalog/shipping-zones"
+          }
+        },
+        {
+          "name": "Listar Vehículos (guarda vehicleId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.vehicles && json.vehicles[0]) pm.collectionVariables.set('vehicleId', json.vehicles[0].id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/catalog/vehicles"
+          }
+        }
+      ]
+    },
+    {
+      "name": "3. Pedidos (Flujo Completo)",
+      "item": [
+        {
+          "name": "Cotizar Pedido",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"items\": [{ \"productId\": \"{{productId}}\", \"quantity\": 20 }],\n  \"eventStart\": \"2027-07-10T16:00:00.000Z\",\n  \"eventEnd\": \"2027-07-10T23:00:00.000Z\",\n  \"postalCode\": \"06500\",\n  \"neighborhood\": \"Roma\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/orders/quote"
+          }
+        },
+        {
+          "name": "Crear Pre-reserva (guarda orderId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.order) pm.collectionVariables.set('orderId', json.order.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"waId\": \"+5215512349999\",\n  \"customerName\": \"Juan Pérez\",\n  \"items\": [{ \"productId\": \"{{productId}}\", \"quantity\": 20 }],\n  \"eventStart\": \"2027-07-10T16:00:00.000Z\",\n  \"eventEnd\": \"2027-07-10T23:00:00.000Z\",\n  \"eventAddress\": \"Calle Orizaba 88, Col. Roma Norte, CDMX\",\n  \"postalCode\": \"06500\",\n  \"idempotencyKey\": \"postman-order-{{$timestamp}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/orders/pre-reserve"
+          }
+        },
+        {
+          "name": "Listar Pedidos",
+          "request": {
+            "method": "GET",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/orders"
+          }
+        },
+        {
+          "name": "Confirmar Pedido (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Authorization", "value": "Bearer {{accessToken}}" }],
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/confirm"
+          }
+        },
+        {
+          "name": "Asignar Chofer y Vehículo (guarda fulfillmentId)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.fulfillment) pm.collectionVariables.set('fulfillmentId', json.fulfillment.id);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"employeeId\": \"{{employeeId}}\",\n  \"vehicleId\": \"{{vehicleId}}\",\n  \"scheduledAt\": \"2027-07-10T11:00:00.000Z\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/assign"
+          }
+        },
+        {
+          "name": "Cambiar Estado (Chofer: loading / in_route / delivered / in_pickup)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"status\": \"loading\",\n  \"clientMutationId\": \"{{$guid}}\",\n  \"checklistData\": { \"itemsVerified\": true }\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/status"
+          }
+        },
+        {
+          "name": "Cerrar Pedido con Mermas (Admin)",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"damages\": [\n    {\n      \"productId\": \"{{productId}}\",\n      \"type\": \"broken\",\n      \"quantity\": 1,\n      \"notes\": \"Pata doblada\"\n    }\n  ]\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/close"
+          }
+        }
+      ]
+    },
+    {
+      "name": "4. Evidencias (Presigned URLs)",
+      "item": [
+        {
+          "name": "Paso 1: Solicitar Upload URL (guarda fileKey y uploadUrl)",
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const json = pm.response.json();",
+                  "if (json.fileKey) pm.collectionVariables.set('fileKey', json.fileKey);",
+                  "if (json.uploadUrl) pm.collectionVariables.set('uploadUrl', json.uploadUrl);"
+                ]
+              }
+            }
+          ],
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"mimeType\": \"image/jpeg\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/storage/upload-url"
+          }
+        },
+        {
+          "name": "Paso 2: Registrar Evidencia en Pedido",
+          "request": {
+            "method": "POST",
+            "header": [
+              { "key": "Authorization", "value": "Bearer {{accessToken}}" },
+              { "key": "Content-Type", "value": "application/json" }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"fulfillmentId\": \"{{fulfillmentId}}\",\n  \"type\": \"delivery\",\n  \"fileKey\": \"{{fileKey}}\",\n  \"clientMutationId\": \"{{$guid}}\"\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/orders/{{orderId}}/evidences"
+          }
+        }
+      ]
+    },
+    {
+      "name": "5. Simulador WhatsApp (Dev)",
+      "item": [
+        {
+          "name": "Simular Mensaje de Cliente",
+          "request": {
+            "method": "POST",
+            "header": [{ "key": "Content-Type", "value": "application/json" }],
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"tenantSlug\": \"eventos-la-estrella\",\n  \"waId\": \"+5215511112222\",\n  \"message\": \"Hola, qué sillas tienen disponibles?\",\n  \"immediate\": true\n}"
+            },
+            "url": "{{baseUrl}}/api/v1/dev/whatsapp/simulate"
+          }
+        }
+      ]
+    }
+  ]
+}
