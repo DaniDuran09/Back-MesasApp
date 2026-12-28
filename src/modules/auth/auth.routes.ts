@@ -9,7 +9,7 @@ import {
 import { verifyPassword } from "../../shared/crypto/crypto.js";
 import { prismaApp, withTenantTx } from "../../shared/db/prisma.js";
 import { AppError } from "../../shared/errors/app-error.js";
-import { requireAuth } from "../../shared/middlewares/auth.middleware.js";
+import { requireAuth, requireRole } from "../../shared/middlewares/auth.middleware.js";
 
 const loginSchema = z.object({
   email: z.string().email(),
@@ -123,4 +123,28 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     );
     return { ok: true };
   });
+
+  // Listar usuarios/choferes del inquilino (para asignación de rutas en Admin)
+  app.get(
+    "/api/v1/users",
+    { preHandler: [requireRole("admin", "superadmin")] },
+    async (request) => {
+      const { tenantId } = request.authUser!;
+      const query = z
+        .object({ role: z.enum(["admin", "employee"]).optional() })
+        .parse(request.query);
+
+      const users = await withTenantTx(tenantId, (tx) =>
+        tx.user.findMany({
+          where: {
+            active: true,
+            ...(query.role ? { role: query.role } : {}),
+          },
+          select: { id: true, name: true, email: true, role: true, active: true },
+          orderBy: { name: "asc" },
+        }),
+      );
+      return { users };
+    },
+  );
 }

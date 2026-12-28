@@ -371,4 +371,19 @@ describe("SillitasApp Backend — Escenarios Críticos", () => {
     expect(getRes.statusCode).toBe(200);
     expect(getRes.body).toBe("fake-jpeg-bytes");
   });
+
+  it("GET /api/v1/users?role=employee lista choferes para Admin y Swagger /docs/json responde", async () => {
+    const usersRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/users?role=employee",
+      headers: { authorization: `Bearer ${tokenAdminA}` },
+    });
+    expect(usersRes.statusCode).toBe(200);
+    const users = usersRes.json().users;
+    expect(users.some((u: { email: string }) => u.email === "chofer@laestrella.test")).toBe(true);
+
+    const docsRes = await app.inject({ method: "GET", url: "/docs/json" });
+    expect(docsRes.statusCode).toBe(200);
+    expect(docsRes.json().info.title).toBe("SillitasApp Backend API");
+  });
 });
