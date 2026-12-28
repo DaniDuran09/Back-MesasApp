@@ -19,12 +19,11 @@ npm run db:setup
 npm run dev
 ```
 
-- **Base URL (Emulador iOS / Web / Postman):** `http://localhost:3000`
+- **Base URL (Emulador iOS / Web):** `http://localhost:3000`
 - **Base URL (Emulador Android):** `http://10.0.2.2:3000`
 - **Base URL (Teléfono físico en el mismo Wi-Fi):** `http://<IP_LOCAL_DE_TU_PC>:3000` (la consola la imprime al iniciar, ej. `http://192.168.1.74:3000`).
+- **Base URL (Producción):** solo cambia `EXPO_PUBLIC_API_URL` por el dominio productivo sin tocar ningún endpoint.
 - **Healthcheck:** `GET /health`
-- **Swagger UI interactivo:** `http://localhost:3000/docs`
-- **Colección Postman / Thunder Client:** [`docs/SillitasApp.postman_collection.json`](./SillitasApp.postman_collection.json)
 
 ---
 
