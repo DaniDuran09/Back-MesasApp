@@ -6,7 +6,7 @@ export interface AuthTokenPayload {
   sub: string;
   tenantId: string;
   role: UserRole;
-  email: string;
+  phone: string;
   type: "access" | "refresh";
 }
 

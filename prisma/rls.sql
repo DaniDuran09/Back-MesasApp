@@ -57,24 +57,43 @@ BEGIN
 END
 $$;
 
--- 3. Función SECURITY DEFINER segura para login (permite buscar usuario por email sin desactivar RLS)
-CREATE OR REPLACE FUNCTION auth_lookup_user(p_email TEXT)
+-- 3. Función SECURITY DEFINER segura para login por teléfono (sin desactivar RLS)
+DROP FUNCTION IF EXISTS auth_lookup_user(TEXT);
+CREATE OR REPLACE FUNCTION auth_lookup_user(p_phone TEXT)
 RETURNS TABLE (
   id UUID,
   tenant_id UUID,
   name TEXT,
+  phone TEXT,
   email TEXT,
   password_hash TEXT,
   role "UserRole",
-  active BOOLEAN
+  active BOOLEAN,
+  tenant_name TEXT,
+  tenant_slug TEXT,
+  tenant_official_phone TEXT,
+  subscription_status TEXT
 )
 LANGUAGE sql
 SECURITY DEFINER
 SET search_path = public
 AS $$
-  SELECT u.id, u.tenant_id, u.name, u.email, u.password_hash, u.role, u.active
+  SELECT
+    u.id,
+    u.tenant_id,
+    u.name,
+    u.phone,
+    u.email,
+    u.password_hash,
+    u.role,
+    u.active,
+    t.name AS tenant_name,
+    t.slug AS tenant_slug,
+    t.official_phone AS tenant_official_phone,
+    t.subscription_status
   FROM users u
-  WHERE lower(u.email) = lower(p_email)
+  INNER JOIN tenants t ON t.id = u.tenant_id
+  WHERE u.phone = p_phone
   LIMIT 1;
 $$;
 

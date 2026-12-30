@@ -38,11 +38,12 @@ async function seed(): Promise<void> {
   const empPass = await hashPassword("Chofer123!");
 
   const adminA = await prismaAdmin.user.upsert({
-    where: { email: "admin@laestrella.test" },
+    where: { phone: "+525512345678" },
     update: {},
     create: {
       tenantId: tenantA.id,
       name: "Carlos Mendoza (Admin)",
+      phone: "+525512345678",
       email: "admin@laestrella.test",
       passwordHash: adminPass,
       role: "admin",
@@ -50,11 +51,12 @@ async function seed(): Promise<void> {
   });
 
   const driverA = await prismaAdmin.user.upsert({
-    where: { email: "chofer@laestrella.test" },
+    where: { phone: "+525512345679" },
     update: {},
     create: {
       tenantId: tenantA.id,
       name: "Luis Hernández (Chofer)",
+      phone: "+525512345679",
       email: "chofer@laestrella.test",
       passwordHash: empPass,
       role: "employee",
@@ -62,11 +64,12 @@ async function seed(): Promise<void> {
   });
 
   await prismaAdmin.user.upsert({
-    where: { email: "admin@rentaexpress.test" },
+    where: { phone: "+525599998888" },
     update: {},
     create: {
       tenantId: tenantB.id,
       name: "Sofía Ruiz (Admin B)",
+      phone: "+525599998888",
       email: "admin@rentaexpress.test",
       passwordHash: adminPass,
       role: "admin",

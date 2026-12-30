@@ -7,7 +7,7 @@ export interface AuthenticatedUser {
   userId: string;
   tenantId: string;
   role: UserRole;
-  email: string;
+  phone: string;
 }
 
 declare module "fastify" {
@@ -31,7 +31,7 @@ export async function requireAuth(request: FastifyRequest, _reply: FastifyReply)
       userId: payload.sub,
       tenantId: payload.tenantId,
       role: payload.role,
-      email: payload.email,
+      phone: payload.phone,
     };
   } catch (err) {
     if (err instanceof AppError) throw err;

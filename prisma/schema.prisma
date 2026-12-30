@@ -63,7 +63,7 @@ model Tenant {
   name                     String
   legalName                String?  @map("legal_name")
   rfc                      String?
-  officialPhone            String?  @map("official_phone")
+  officialPhone            String   @unique @map("official_phone")
   originAddress            String?  @map("origin_address")
   currency                 String   @default("MXN")
   timezone                 String   @default("America/Mexico_City")
@@ -95,7 +95,8 @@ model User {
   id           String   @id @default(uuid()) @db.Uuid
   tenantId     String   @map("tenant_id") @db.Uuid
   name         String
-  email        String   @unique
+  phone        String   @unique
+  email        String?  @unique
   passwordHash String   @map("password_hash")
   role         UserRole
   fcmToken     String?  @map("fcm_token")
