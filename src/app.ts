@@ -1,5 +1,7 @@
 import cors from "@fastify/cors";
 import helmet from "@fastify/helmet";
+import swagger from "@fastify/swagger";
+import swaggerUi from "@fastify/swagger-ui";
 import Fastify, { type FastifyInstance } from "fastify";
 import { ZodError } from "zod";
 import { env } from "./config/env.js";
@@ -32,7 +34,37 @@ export async function buildApp(): Promise<FastifyInstance> {
   });
 
   await app.register(cors, { origin: true });
-  await app.register(helmet);
+  await app.register(helmet, {
+    contentSecurityPolicy: env.NODE_ENV === "production",
+  });
+
+  if (env.NODE_ENV !== "production") {
+    await app.register(swagger, {
+      openapi: {
+        info: {
+          title: "SillitasApp Backend API",
+          version: "1.0.0",
+        },
+        components: {
+          securitySchemes: {
+            bearerAuth: {
+              type: "http",
+              scheme: "bearer",
+              bearerFormat: "JWT",
+            },
+          },
+        },
+      },
+    });
+
+    await app.register(swaggerUi, {
+      routePrefix: "/docs",
+      uiConfig: {
+        docExpansion: "list",
+        deepLinking: true,
+      },
+    });
+  }
 
   // Preservar rawBody en JSON para validar X-Hub-Signature-256 en webhooks de Meta
   app.addContentTypeParser("application/json", { parseAs: "buffer" }, (req, body, done) => {

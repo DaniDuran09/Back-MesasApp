@@ -11,6 +11,11 @@ async function main(): Promise<void> {
   const app = await buildApp();
   await app.listen({ port: env.PORT, host: env.HOST });
 
+  app.log.info(`Healthcheck: http://localhost:${env.PORT}/health`);
+  if (env.NODE_ENV !== "production") {
+    app.log.info(`Swagger UI:  http://localhost:${env.PORT}/docs`);
+  }
+
   const shutdown = async (signal: string) => {
     app.log.info({ signal }, "Cerrando servidor de forma ordenada...");
     await app.close();
