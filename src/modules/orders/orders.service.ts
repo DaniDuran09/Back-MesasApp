@@ -228,15 +228,36 @@ export async function assignOrder(
       throw new AppError(409, "INVALID_STATUS", `Solo pedidos confirmados pueden asignarse`);
     }
 
+    // Permite asignar a cualquier usuario activo del tenant (employee, admin o superadmin)
+    const assignee = await tx.user.findFirst({
+      where: { id: input.employeeId, active: true },
+      select: { id: true, name: true, phone: true, email: true, role: true },
+    });
+    if (!assignee) {
+      throw new AppError(404, "USER_NOT_FOUND", "Usuario asignado no encontrado o inactivo");
+    }
+
+    const vehicle = await tx.vehicle.findFirst({
+      where: { id: input.vehicleId, active: true },
+      select: { id: true },
+    });
+    if (!vehicle) {
+      throw new AppError(404, "VEHICLE_NOT_FOUND", "Vehículo no encontrado o inactivo");
+    }
+
     const fulfillment = await tx.fulfillment.create({
       data: {
         tenantId,
         orderId,
-        employeeId: input.employeeId,
-        vehicleId: input.vehicleId,
+        employeeId: assignee.id,
+        vehicleId: vehicle.id,
         type: "delivery",
         scheduledAt: input.scheduledAt,
         checklistStatus: "pending",
+      },
+      include: {
+        employee: { select: { id: true, name: true, phone: true, email: true, role: true } },
+        vehicle: true,
       },
     });
 
@@ -252,25 +273,30 @@ export async function assignOrder(
         action: "ORDER_ASSIGNED",
         entityType: "order",
         entityId: orderId,
-        metadata: { employeeId: input.employeeId, vehicleId: input.vehicleId },
+        metadata: {
+          employeeId: assignee.id,
+          assigneeRole: assignee.role,
+          selfAssigned: assignee.id === adminUserId,
+          vehicleId: vehicle.id,
+        },
       },
     });
 
-    return { order: updated, fulfillment };
+    return { order: updated, fulfillment, assignee };
   });
 
   await sendPushToTenantRole(
     tenantId,
-    "employee",
+    result.assignee.role === "employee" ? "employee" : "admin",
     {
       title: `Nueva ruta asignada — Pedido #${result.order.folio}`,
       body: `Entrega programada en ${result.order.eventAddress}`,
       data: { orderId, type: "assigned" },
     },
-    input.employeeId,
+    result.assignee.id,
   );
 
-  return result;
+  return { order: result.order, fulfillment: result.fulfillment };
 }
 
 export async function transitionOrderStatus(

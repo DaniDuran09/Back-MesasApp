@@ -76,10 +76,9 @@ export async function sendPushToTenantRole(
   const users = await withTenantTx(tenantId, (tx) =>
     tx.user.findMany({
       where: {
-        role,
         active: true,
         fcmToken: { not: null },
-        ...(targetUserId ? { id: targetUserId } : {}),
+        ...(targetUserId ? { id: targetUserId } : { role }),
       },
       select: { fcmToken: true },
     }),

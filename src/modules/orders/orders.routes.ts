@@ -44,21 +44,32 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
   app.get("/api/v1/orders", { preHandler: [requireAuth] }, async (request) => {
     const auth = request.authUser!;
     const query = z
-      .object({ status: z.string().optional() })
+      .object({
+        status: z.string().optional(),
+        assignedToMe: z.enum(["true", "false"]).optional(),
+      })
       .parse(request.query);
+
+    const filterAssignedToMe = auth.role === "employee" || query.assignedToMe === "true";
 
     const orders = await withTenantTx(auth.tenantId, (tx) =>
       tx.order.findMany({
         where: {
           ...(query.status ? { status: query.status as never } : {}),
-          ...(auth.role === "employee"
+          ...(filterAssignedToMe
             ? { fulfillments: { some: { employeeId: auth.userId } } }
             : {}),
         },
         include: {
           customer: { select: { id: true, name: true, waId: true } },
           items: { include: { product: { select: { id: true, name: true } } } },
-          fulfillments: true,
+          fulfillments: {
+            orderBy: { createdAt: "desc" },
+            include: {
+              employee: { select: { id: true, name: true, phone: true, email: true, role: true } },
+              vehicle: true,
+            },
+          },
         },
         orderBy: { createdAt: "desc" },
       }),
@@ -77,7 +88,14 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
         include: {
           customer: true,
           items: { include: { product: true } },
-          fulfillments: { include: { evidences: true, vehicle: true } },
+          fulfillments: {
+            orderBy: { createdAt: "desc" },
+            include: {
+              evidences: true,
+              vehicle: true,
+              employee: { select: { id: true, name: true, phone: true, email: true, role: true } },
+            },
+          },
         },
       }),
     );
