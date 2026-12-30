@@ -382,4 +382,76 @@ describe("SillitasApp Backend — Escenarios Críticos", () => {
     const users = usersRes.json().users;
     expect(users.some((u: { email: string }) => u.email === "chofer@laestrella.test")).toBe(true);
   });
+
+  it("Admin puede auto-asignarse un pedido y ejecutar el flujo completo de entrega sin empleados", async () => {
+    const product = await withTenantTx(tenantAId, (tx) =>
+      tx.product.create({
+        data: {
+          tenantId: tenantAId,
+          name: `Mesa AutoEntrega ${Date.now()}`,
+          category: "Mesas",
+          totalQty: 15,
+          dailyPrice: "120.00",
+          bufferHours: 4,
+        },
+      }),
+    );
+
+    const pre = await createPreReservation({
+      tenantId: tenantAId,
+      waId: "+5215500000099",
+      items: [{ productId: product.id, quantity: 5 }],
+      eventStart: new Date("2027-06-10T14:00:00.000Z"),
+      eventEnd: new Date("2027-06-10T22:00:00.000Z"),
+      eventAddress: "Av. Vallarta 1500, Americana",
+      idempotencyKey: `admin-self-${randomUUID()}`,
+    });
+
+    await confirmOrder(tenantAId, pre.order.id, adminAId);
+
+    // 1. Admin se auto-asigna la ruta
+    const assignRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/orders/${pre.order.id}/assign`,
+      headers: { authorization: `Bearer ${tokenAdminA}` },
+      payload: {
+        employeeId: adminAId,
+        vehicleId: vehicleAId,
+        scheduledAt: "2027-06-10T11:00:00.000Z",
+      },
+    });
+    expect(assignRes.statusCode).toBe(200);
+    expect(assignRes.json().fulfillment.employeeId).toBe(adminAId);
+
+    // 2. GET /api/v1/orders?assignedToMe=true devuelve el pedido auto-asignado al Admin
+    const mineRes = await app.inject({
+      method: "GET",
+      url: "/api/v1/orders?assignedToMe=true",
+      headers: { authorization: `Bearer ${tokenAdminA}` },
+    });
+    expect(mineRes.statusCode).toBe(200);
+    const mineIds = mineRes.json().orders.map((o: { id: string }) => o.id);
+    expect(mineIds).toContain(pre.order.id);
+
+    // 3. Admin ejecuta carga -> en ruta -> entrega -> recolección -> cierre
+    for (const nextStatus of ["loading", "in_route", "delivered", "in_pickup"] as const) {
+      const stepRes = await app.inject({
+        method: "POST",
+        url: `/api/v1/orders/${pre.order.id}/status`,
+        headers: { authorization: `Bearer ${tokenAdminA}` },
+        payload: { status: nextStatus, clientMutationId: randomUUID() },
+      });
+      expect(stepRes.statusCode).toBe(200);
+      expect(stepRes.json().order.status).toBe(nextStatus);
+    }
+
+    const closeRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/orders/${pre.order.id}/close`,
+      headers: { authorization: `Bearer ${tokenAdminA}` },
+      payload: { damages: [] },
+    });
+    expect(closeRes.statusCode).toBe(200);
+    expect(closeRes.json().order.status).toBe("closed");
+  });
 });
