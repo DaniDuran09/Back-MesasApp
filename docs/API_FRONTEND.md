@@ -212,11 +212,13 @@ export interface Order {
 ### 4.1 Auth & Users
 | Method & Path | Roles | Request Body / Query | Success Response |
 | :--- | :--- | :--- | :--- |
-| `POST /api/v1/auth/login` | Public | `{ email: string, password: string }` | `200 { accessToken, refreshToken, user: AuthUser }` |
+| `POST /api/v1/auth/register` | Public | `{ businessName, officialPhone, ownerName, ownerPhone?, password, email? }` *(normalizes phone to E.164; enforces unique `officialPhone` on `Tenant` and unique `phone` on `User`)* | `201 { accessToken, refreshToken, user: AuthUser }` |
+| `POST /api/v1/auth/login` | Public | `{ phone: string, password: string }` | `200 { accessToken, refreshToken, user: AuthUser }` |
 | `POST /api/v1/auth/refresh` | Public | `{ refreshToken: string }` | `200 { accessToken, refreshToken }` |
-| `GET /api/v1/auth/me` | Any | — | `200 { user: AuthUser }` |
+| `GET /api/v1/auth/me` | Any | — | `200 { user: AuthUser }` *(includes `tenant` summary)* |
 | `PATCH /api/v1/auth/fcm-token` | Any | `{ fcmToken: string }` | `200 { ok: true }` |
-| `GET /api/v1/users` | `admin`, `superadmin` | Query: `?role=admin\|employee` (optional) | `200 { users: TenantUserSummary[] }` |
+| `GET /api/v1/users` | `admin`, `superadmin` | Query: `?role=admin\|employee\|superadmin` (optional; omit to list all active assignable users including admins) | `200 { users: TenantUserSummary[] }` |
+| `POST /api/v1/users` | `admin`, `superadmin` | `{ name, phone, password, role?: "employee"\|"admin", email? }` | `201 { user: TenantUserSummary }` |
 
 ### 4.2 Catalog, Shipping Zones, Vehicles & Inventory Adjustments
 | Method & Path | Roles | Request Body / Query | Success Response |
@@ -233,12 +235,12 @@ export interface Order {
 ### 4.3 Orders, Quotes, Fulfillment & ARCO
 | Method & Path | Roles | Request Body / Query | Success Response |
 | :--- | :--- | :--- | :--- |
-| `GET /api/v1/orders` | Any *(auto-filtered to assigned driver if `employee`)* | Query: `?status=<OrderStatus>` (optional) | `200 { orders: Order[] }` |
-| `GET /api/v1/orders/:id` | Any | — | `200 { order: Order }` *(includes `customer`, `items.product`, `fulfillments.evidences`, `fulfillments.vehicle`)* |
+| `GET /api/v1/orders` | Any *(auto-filtered to assigned user if `employee`, or when `?assignedToMe=true`)* | Query: `?status=<OrderStatus>&assignedToMe=true` (optional) | `200 { orders: Order[] }` *(includes `fulfillments` ordered `createdAt desc` with `employee` and `vehicle`)* |
+| `GET /api/v1/orders/:id` | Any | — | `200 { order: Order }` *(includes `customer`, `items.product`, `fulfillments` ordered `createdAt desc` with `evidences`, `vehicle`, `employee`)* |
 | `POST /api/v1/orders/quote` | Any | `{ items: [{ productId: uuid, quantity: int>0 }], eventStart: ISO, eventEnd: ISO, postalCode?, neighborhood?, extraKm?, hasComplexManeuver?, nightDelivery? }` | `200 { quote: { quoteId, allAvailable, daysBilled, subtotalAmount, shippingFee, maneuverFee, totalAmount, blockedFrom, blockedUntil, expiresAt, zoneName, items[] } }` |
 | `POST /api/v1/orders/pre-reserve` | `admin`, `superadmin` | Same as `/quote` + `{ waId, customerName?, eventAddress, lat?, lng?, deliveryNotes?, quoteId?, idempotencyKey: string(min 8) }` | `201` (new) or `200` (dedup): `{ order: Order, deduplicated: boolean }` |
 | `POST /api/v1/orders/:id/confirm` | `admin`, `superadmin` | *(empty body)* | `200 { order: Order }` |
-| `POST /api/v1/orders/:id/assign` | `admin`, `superadmin` | `{ employeeId: uuid, vehicleId: uuid, scheduledAt: ISO }` | `200 { order: Order, fulfillment: Fulfillment }` |
+| `POST /api/v1/orders/:id/assign` | `admin`, `superadmin` | `{ employeeId: uuid, vehicleId: uuid, scheduledAt: ISO }` *(`employeeId` accepts any active tenant user: `employee`, `admin`, or `superadmin` for self-assignment)* | `200 { order: Order, fulfillment: Fulfillment }` |
 | `POST /api/v1/orders/:id/status` | Any *(`cancelled` is `admin` only)* | `{ status: "loading"\|"in_route"\|"delivered"\|"in_pickup"\|"cancelled", clientMutationId?: uuid, checklistData?: Record<string, unknown> }` | `200 { order: Order, deduplicated: boolean }` |
 | `POST /api/v1/orders/:id/close` | `admin`, `superadmin` | `{ damages?: [{ productId: uuid, type: "broken"\|"lost", quantity: int>0, evidenceFileKey?, notes? }] }` | `200 { order: Order }` |
 | `POST /api/v1/orders/:id/evidences` | Any | `{ fulfillmentId: uuid, type: EvidenceType, fileKey: string, damageNotes?, clientMutationId?: uuid }` | `201` (new) or `200` (dedup): `{ evidence: Evidence, deduplicated: boolean }` |
@@ -298,6 +300,6 @@ Implement in SQLite or encrypted MMKV for `employee` field actions ONLY (never a
 | `400` | `VALIDATION_ERROR`, `INVALID_DATE_RANGE`, `INVALID_MIME_TYPE`, `EMPTY_ITEMS` | Show validation feedback (`details`). |
 | `401` | `UNAUTHORIZED`, `INVALID_TOKEN`, `INVALID_CREDENTIALS` | Refresh token once, else logout. |
 | `403` | `FORBIDDEN`, `INVALID_SIGNATURE` | Show permission denied or re-fetch presigned URL. |
-| `404` | `ORDER_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `FULFILLMENT_NOT_FOUND`, `CUSTOMER_NOT_FOUND` | Refresh list; resource missing or different tenant (RLS). |
+| `404` | `ORDER_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `FULFILLMENT_NOT_FOUND`, `CUSTOMER_NOT_FOUND`, `USER_NOT_FOUND`, `VEHICLE_NOT_FOUND` | Refresh list; resource missing, inactive, or different tenant (RLS). |
 | `409` | `INSUFFICIENT_STOCK` | Display shortage details from `details[]`. |
 | `409` | `INVALID_TRANSITION`, `INVALID_STATUS`, `ORDER_EXPIRED` | Re-fetch `GET /api/v1/orders/:id` to sync latest status. |
