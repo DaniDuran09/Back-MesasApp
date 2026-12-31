@@ -71,14 +71,37 @@ export type FulfillmentType = "delivery" | "pickup";
 export type ChecklistStatus = "pending" | "in_progress" | "completed";
 export type EvidenceType = "delivery" | "pickup" | "damage";
 export type InventoryLogType = "broken" | "lost" | "restocked" | "repaired";
+export type LocationSource = "text_only" | "pin_manual" | "maps_link" | "whatsapp_location";
+
+export interface TenantSummary {
+  id: string;
+  name: string;
+  slug: string;
+  officialPhone: string;
+  subscriptionStatus: string;
+  defaultShippingFee: string;      // Decimal string, e.g. "0.00"
+  defaultManeuverFee: string;      // Decimal string, e.g. "0.00"
+  defaultNightDeliveryFee: string; // Decimal string, e.g. "0.00"
+}
+
+export interface TenantSettings {
+  defaultShippingFee: string;      // Decimal string, e.g. "0.00"
+  defaultManeuverFee: string;      // Decimal string, e.g. "0.00"
+  defaultNightDeliveryFee: string; // Decimal string, e.g. "0.00"
+  preReserveHours: number;
+  currency: string;
+  originAddress: string | null;
+}
 
 export interface AuthUser {
   id: string;
   tenantId: string;
   name: string;
-  email: string;
+  phone: string;
+  email: string | null;
   role: UserRole;
   fcmToken?: string | null;
+  tenant?: TenantSummary;
 }
 
 export interface TenantUserSummary {
@@ -106,6 +129,27 @@ export interface Product {
   active: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface PackageItem {
+  id: string;
+  tenantId: string;
+  packageId: string;
+  productId: string;
+  quantity: number;
+  product?: Pick<Product, "id" | "sku" | "name" | "category" | "dailyPrice" | "totalQty" | "active">;
+}
+
+export interface Package {
+  id: string;
+  tenantId: string;
+  name: string;
+  description: string | null;
+  dailyPrice: string;     // Decimal string, e.g. "1200.00"
+  active: boolean;
+  createdAt: string;
+  updatedAt: string;
+  items: PackageItem[];
 }
 
 export interface ShippingZone {
@@ -176,6 +220,25 @@ export interface CustomerSummary {
   isAnonymized?: boolean;
 }
 
+export interface OrderPackageItemSnapshot {
+  productId: string;
+  productName: string;
+  quantityPerPackage: number;
+  totalQuantity: number;
+  availableQty: number;
+  isAvailable: boolean;
+}
+
+export interface OrderPackageSnapshot {
+  packageId: string;
+  packageName: string;
+  quantity: number;
+  unitPrice: number;
+  lineTotal: number;
+  isAvailable: boolean;
+  items: OrderPackageItemSnapshot[];
+}
+
 export interface Order {
   id: string;
   folio: number;
@@ -190,7 +253,12 @@ export interface Order {
   eventAddress: string;
   lat: number | null;
   lng: number | null;
+  mapsUrl: string | null;
+  locationConfirmed: boolean;
+  locationConfirmedAt: string | null;
+  locationSource: LocationSource;
   deliveryNotes: string | null;
+  packagesSnapshot: OrderPackageSnapshot[] | null;
   subtotalAmount: string;
   shippingFee: string;
   maneuverFee: string;
@@ -215,8 +283,10 @@ export interface Order {
 | `POST /api/v1/auth/register` | Public | `{ businessName, officialPhone, ownerName, ownerPhone?, password, email? }` *(normalizes phone to E.164; enforces unique `officialPhone` on `Tenant` and unique `phone` on `User`)* | `201 { accessToken, refreshToken, user: AuthUser }` |
 | `POST /api/v1/auth/login` | Public | `{ phone: string, password: string }` | `200 { accessToken, refreshToken, user: AuthUser }` |
 | `POST /api/v1/auth/refresh` | Public | `{ refreshToken: string }` | `200 { accessToken, refreshToken }` |
-| `GET /api/v1/auth/me` | Any | — | `200 { user: AuthUser }` *(includes `tenant` summary)* |
+| `GET /api/v1/auth/me` | Any | — | `200 { user: AuthUser }` *(includes `tenant` summary with default fee fields)* |
 | `PATCH /api/v1/auth/fcm-token` | Any | `{ fcmToken: string }` | `200 { ok: true }` |
+| `GET /api/v1/tenant/settings` | `admin`, `superadmin` | — | `200 { settings: TenantSettings }` |
+| `PATCH /api/v1/tenant/settings` | `admin`, `superadmin` | `{ defaultShippingFee?: number>=0, defaultManeuverFee?: number>=0, defaultNightDeliveryFee?: number>=0, preReserveHours?: int(1..72), originAddress?: string\|null }` | `200 { settings: TenantSettings }` |
 | `GET /api/v1/users` | `admin`, `superadmin` | Query: `?role=admin\|employee\|superadmin` (optional; omit to list all active assignable users including admins) | `200 { users: TenantUserSummary[] }` |
 | `POST /api/v1/users` | `admin`, `superadmin` | `{ name, phone, password, role?: "employee"\|"admin", email? }` | `201 { user: TenantUserSummary }` |
 
@@ -226,6 +296,10 @@ export interface Order {
 | `GET /api/v1/catalog/products` | Any | Query: `?category=&search=&includeInactive=true` | `200 { products: Product[] }` |
 | `POST /api/v1/catalog/products` | `admin`, `superadmin` | `{ sku?, name, model?, category, description?, totalQty: int>=0, dailyPrice: number>0, extraDayRate?: number(0..2, default 0.5), bufferHours?: int(0..72, default 4) }` | `201 { product: Product }` |
 | `PATCH /api/v1/catalog/products/:id` | `admin`, `superadmin` | Partial of create fields + `{ active?: boolean }` | `200 { product: Product }` |
+| `GET /api/v1/catalog/packages` | Any | Query: `?search=&includeInactive=true` | `200 { packages: Package[] }` *(includes `items` with `product` summary)* |
+| `GET /api/v1/catalog/packages/:id` | Any | — | `200 { package: Package }` |
+| `POST /api/v1/catalog/packages` | `admin`, `superadmin` | `{ name, description?, dailyPrice: number>0, items: [{ productId: uuid, quantity: int>0 }] }` *(min 1 item, unique `productId`s, all products must exist & be active)* | `201 { package: Package }` |
+| `PATCH /api/v1/catalog/packages/:id` | `admin`, `superadmin` | `{ name?, description?: string\|null, dailyPrice?: number>0, active?: boolean, items?: [{ productId: uuid, quantity: int>0 }] }` *(if `items` is sent, replaces all package items atomically)* | `200 { package: Package }` |
 | `GET /api/v1/catalog/shipping-zones` | Any | — | `200 { zones: ShippingZone[] }` |
 | `POST /api/v1/catalog/shipping-zones` | `admin`, `superadmin` | `{ name, postalCodes?: string[], neighborhoods?: string[], flatFee: number>=0, extraKmFee?: number>=0, maneuverFee?: number>=0 }` | `201 { zone: ShippingZone }` |
 | `GET /api/v1/catalog/vehicles` | Any | — | `200 { vehicles: Vehicle[] }` |
@@ -237,8 +311,10 @@ export interface Order {
 | :--- | :--- | :--- | :--- |
 | `GET /api/v1/orders` | Any *(auto-filtered to assigned user if `employee`, or when `?assignedToMe=true`)* | Query: `?status=<OrderStatus>&assignedToMe=true` (optional) | `200 { orders: Order[] }` *(includes `fulfillments` ordered `createdAt desc` with `employee` and `vehicle`)* |
 | `GET /api/v1/orders/:id` | Any | — | `200 { order: Order }` *(includes `customer`, `items.product`, `fulfillments` ordered `createdAt desc` with `evidences`, `vehicle`, `employee`)* |
-| `POST /api/v1/orders/quote` | Any | `{ items: [{ productId: uuid, quantity: int>0 }], eventStart: ISO, eventEnd: ISO, postalCode?, neighborhood?, extraKm?, hasComplexManeuver?, nightDelivery? }` | `200 { quote: { quoteId, allAvailable, daysBilled, subtotalAmount, shippingFee, maneuverFee, totalAmount, blockedFrom, blockedUntil, expiresAt, zoneName, items[] } }` |
-| `POST /api/v1/orders/pre-reserve` | `admin`, `superadmin` | Same as `/quote` + `{ waId, customerName?, eventAddress, lat?, lng?, deliveryNotes?, quoteId?, idempotencyKey: string(min 8) }` | `201` (new) or `200` (dedup): `{ order: Order, deduplicated: boolean }` |
+| `POST /api/v1/orders/quote` | Any | `{ items?: [{ productId: uuid, quantity: int>0 }], packages?: [{ packageId: uuid, quantity: int>0 }], eventStart: ISO, eventEnd: ISO, postalCode?, neighborhood?, extraKm?, hasComplexManeuver?, nightDelivery?, shippingFeeOverride?: number>=0, maneuverFeeOverride?: number>=0 }` *(min 1 element across `items` + `packages`; overrides only apply for `admin`/`superadmin`; otherwise uses matched zone or tenant defaults)* | `200 { quote: { quoteId, allAvailable, daysBilled, subtotalAmount, shippingFee, maneuverFee, totalAmount, blockedFrom, blockedUntil, expiresAt, zoneName, items[], packages: OrderPackageSnapshot[] } }` |
+| `POST /api/v1/orders/pre-reserve` | `admin`, `superadmin` | Same as `/quote` + `{ waId, customerName?, eventAddress, lat?, lng?, mapsUrl?, locationSource?, deliveryNotes?, quoteId?, idempotencyKey: string(min 8) }` *(auto-generates `mapsUrl` from `lat`/`lng`, or resolves `lat`/`lng` from Google Maps links; honors `shippingFeeOverride` and `maneuverFeeOverride`)* | `201` (new) or `200` (dedup): `{ order: Order, deduplicated: boolean }` |
+| `PATCH /api/v1/orders/:id/location` | `admin`, `superadmin` | `{ eventAddress?, lat?: number\|null, lng?: number\|null, mapsUrl?: url\|null, deliveryNotes?: string\|null, locationConfirmed?: boolean, locationSource?: LocationSource }` *(allowed only in `pre_reserved`, `confirmed`, `assigned`)* | `200 { order: Order }` |
+| `POST /api/v1/orders/:id/send-confirmation` | `admin`, `superadmin` | *(empty body)* — sends order + address/map summary to `customer.waId` via WhatsApp (respects 24h window / utility template) | `200 { sent: boolean, channel: "whatsapp", mode: "mock"\|"live", messagePreview: string }` |
 | `POST /api/v1/orders/:id/confirm` | `admin`, `superadmin` | *(empty body)* | `200 { order: Order }` |
 | `POST /api/v1/orders/:id/assign` | `admin`, `superadmin` | `{ employeeId: uuid, vehicleId: uuid, scheduledAt: ISO }` *(`employeeId` accepts any active tenant user: `employee`, `admin`, or `superadmin` for self-assignment)* | `200 { order: Order, fulfillment: Fulfillment }` |
 | `POST /api/v1/orders/:id/status` | Any *(`cancelled` is `admin` only)* | `{ status: "loading"\|"in_route"\|"delivered"\|"in_pickup"\|"cancelled", clientMutationId?: uuid, checklistData?: Record<string, unknown> }` | `200 { order: Order, deduplicated: boolean }` |
@@ -297,9 +373,9 @@ Implement in SQLite or encrypted MMKV for `employee` field actions ONLY (never a
 
 | HTTP | `error` Code | Client Action |
 | :--- | :--- | :--- |
-| `400` | `VALIDATION_ERROR`, `INVALID_DATE_RANGE`, `INVALID_MIME_TYPE`, `EMPTY_ITEMS` | Show validation feedback (`details`). |
+| `400` | `VALIDATION_ERROR`, `INVALID_DATE_RANGE`, `INVALID_MIME_TYPE`, `EMPTY_ITEMS`, `DUPLICATE_PACKAGE_ITEM`, `PACKAGE_INACTIVE` | Show validation feedback (`details`). |
 | `401` | `UNAUTHORIZED`, `INVALID_TOKEN`, `INVALID_CREDENTIALS` | Refresh token once, else logout. |
 | `403` | `FORBIDDEN`, `INVALID_SIGNATURE` | Show permission denied or re-fetch presigned URL. |
-| `404` | `ORDER_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `FULFILLMENT_NOT_FOUND`, `CUSTOMER_NOT_FOUND`, `USER_NOT_FOUND`, `VEHICLE_NOT_FOUND` | Refresh list; resource missing, inactive, or different tenant (RLS). |
+| `404` | `ORDER_NOT_FOUND`, `PRODUCT_NOT_FOUND`, `PACKAGE_NOT_FOUND`, `FULFILLMENT_NOT_FOUND`, `CUSTOMER_NOT_FOUND`, `USER_NOT_FOUND`, `VEHICLE_NOT_FOUND` | Refresh list; resource missing, inactive, or different tenant (RLS). |
 | `409` | `INSUFFICIENT_STOCK` | Display shortage details from `details[]`. |
 | `409` | `INVALID_TRANSITION`, `INVALID_STATUS`, `ORDER_EXPIRED` | Re-fetch `GET /api/v1/orders/:id` to sync latest status. |
