@@ -94,12 +94,6 @@ export async function buildApp(): Promise<FastifyInstance> {
     timestamp: new Date().toISOString(),
   }));
 
-  await app.register(authRoutes);
-  await app.register(catalogRoutes);
-  await app.register(ordersRoutes);
-  await app.register(storageRoutes);
-  await app.register(whatsappRoutes);
-
   app.setErrorHandler((err, _request, reply) => {
     if (err instanceof AppError) {
       return reply.code(err.statusCode).send({
@@ -121,6 +115,12 @@ export async function buildApp(): Promise<FastifyInstance> {
       message: "Error interno del servidor",
     });
   });
+
+  await app.register(authRoutes);
+  await app.register(catalogRoutes);
+  await app.register(ordersRoutes);
+  await app.register(storageRoutes);
+  await app.register(whatsappRoutes);
 
   return app;
 }
