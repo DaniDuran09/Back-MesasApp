@@ -1,3 +1,4 @@
+import { env } from "../../config/env.js";
 import type { OrderStatus } from "../../generated/prisma/client.js";
 import { withTenantTx } from "../../shared/db/prisma.js";
 import { AppError } from "../../shared/errors/app-error.js";
@@ -8,7 +9,24 @@ import {
   type RequestedItem,
 } from "../inventory/inventory.service.js";
 import { sendPushToTenantRole } from "../notifications/notifications.service.js";
-import { calculateAndSaveQuoteInTx, computeDaysBilled } from "../pricing/pricing.service.js";
+import {
+  calculateAndSaveQuoteInTx,
+  computeDaysBilled,
+  expandAndValidatePackagesInTx,
+  type QuotePackageLine,
+  type RequestedPackage,
+} from "../pricing/pricing.service.js";
+import {
+  isWithin24hWindow,
+  sendWhatsappText,
+  sendWhatsappUtilityTemplate,
+} from "../whatsapp/whatsapp.service.js";
+import {
+  buildGoogleMapsUrl,
+  normalizeOrderLocation,
+  resolveMapsUrlCoords,
+  type LocationSource,
+} from "./location.utils.js";
 
 const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
   draft: ["pre_reserved", "cancelled"],
@@ -27,19 +45,27 @@ const ALLOWED_TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
 export interface CreatePreReservationInput {
   tenantId: string;
   waId: string;
-  customerName?: string;
-  items: RequestedItem[];
+  customerName?: string | undefined;
+  items?: RequestedItem[] | undefined;
+  packages?: RequestedPackage[] | undefined;
   eventStart: Date;
   eventEnd: Date;
   eventAddress: string;
-  lat?: number;
-  lng?: number;
-  deliveryNotes?: string;
-  postalCode?: string;
-  neighborhood?: string;
-  quoteId?: string;
+  lat?: number | undefined;
+  lng?: number | undefined;
+  mapsUrl?: string | undefined;
+  locationSource?: LocationSource | undefined;
+  deliveryNotes?: string | undefined;
+  postalCode?: string | undefined;
+  neighborhood?: string | undefined;
+  extraKm?: number | undefined;
+  hasComplexManeuver?: boolean | undefined;
+  nightDelivery?: boolean | undefined;
+  shippingFeeOverride?: number | undefined;
+  maneuverFeeOverride?: number | undefined;
+  quoteId?: string | undefined;
   idempotencyKey: string;
-  preReserveHours?: number;
+  preReserveHours?: number | undefined;
 }
 
 /**
@@ -47,6 +73,20 @@ export interface CreatePreReservationInput {
  * y cálculo de precios 100% determinista en backend (nunca acepta precios del cliente/LLM).
  */
 export async function createPreReservation(input: CreatePreReservationInput) {
+  const standaloneItems = input.items ?? [];
+  const requestedPackages = input.packages ?? [];
+  if (standaloneItems.length === 0 && requestedPackages.length === 0) {
+    throw new AppError(400, "EMPTY_ITEMS", "Se requiere al menos un producto o paquete");
+  }
+
+  // Resolver/normalizar ubicación fuera de la transacción de BD para no retener locks si hay redirect HTTP
+  const normalizedLocation = await normalizeOrderLocation({
+    lat: input.lat,
+    lng: input.lng,
+    mapsUrl: input.mapsUrl,
+    locationSource: input.locationSource,
+  });
+
   const result = await withTenantTx(input.tenantId, async (tx) => {
     // 1. Verificar idempotencia primero (TC-06)
     const existing = await tx.order.findUnique({
@@ -79,17 +119,36 @@ export async function createPreReservation(input: CreatePreReservationInput) {
       },
     });
 
-    // 3. Calcular rango de bloqueo y adquirir bloqueo pesimista FOR UPDATE (TC-01)
+    // 3. Expandir paquetes y adquirir bloqueo pesimista FOR UPDATE sobre todos los productos físicos (TC-01)
     const daysBilled = computeDaysBilled(input.eventStart, input.eventEnd);
+    const { expandedItems } = await expandAndValidatePackagesInTx(tx, requestedPackages);
+    const combinedPhysicalItems: RequestedItem[] = [...standaloneItems, ...expandedItems];
+
     const provisionalRange = computeBlockRange(input.eventStart, input.eventEnd, 4);
-    const availability = await checkAvailabilityInTx(
+    let availability = await checkAvailabilityInTx(
       tx,
       input.tenantId,
-      input.items,
+      combinedPhysicalItems,
       provisionalRange.blockedFrom,
       provisionalRange.blockedUntil,
       { lockRows: true },
     );
+
+    if (availability.maxBufferHours > 4) {
+      const expandedRange = computeBlockRange(
+        input.eventStart,
+        input.eventEnd,
+        availability.maxBufferHours,
+      );
+      availability = await checkAvailabilityInTx(
+        tx,
+        input.tenantId,
+        combinedPhysicalItems,
+        expandedRange.blockedFrom,
+        expandedRange.blockedUntil,
+        { lockRows: true },
+      );
+    }
 
     if (!availability.allAvailable) {
       const shortage = availability.results
@@ -103,20 +162,37 @@ export async function createPreReservation(input: CreatePreReservationInput) {
       );
     }
 
-    // 4. Recalcular precios desde cero en backend (o validar quote vigente)
-    const quote = await calculateAndSaveQuoteInTx(tx, input.tenantId, {
-      waId: input.waId,
-      items: input.items,
-      eventStart: input.eventStart,
-      eventEnd: input.eventEnd,
-      ...(input.postalCode ? { postalCode: input.postalCode } : {}),
-      ...(input.neighborhood ? { neighborhood: input.neighborhood } : {}),
-    });
+    // 4. Recalcular precios desde cero en backend (cobrando paquetes a package.dailyPrice)
+    const quote = await calculateAndSaveQuoteInTx(
+      tx,
+      input.tenantId,
+      {
+        waId: input.waId,
+        items: standaloneItems,
+        packages: requestedPackages,
+        eventStart: input.eventStart,
+        eventEnd: input.eventEnd,
+        ...(input.postalCode ? { postalCode: input.postalCode } : {}),
+        ...(input.neighborhood ? { neighborhood: input.neighborhood } : {}),
+        ...(input.extraKm !== undefined ? { extraKm: input.extraKm } : {}),
+        ...(input.hasComplexManeuver !== undefined
+          ? { hasComplexManeuver: input.hasComplexManeuver }
+          : {}),
+        ...(input.nightDelivery !== undefined ? { nightDelivery: input.nightDelivery } : {}),
+        ...(input.shippingFeeOverride !== undefined
+          ? { shippingFeeOverride: input.shippingFeeOverride }
+          : {}),
+        ...(input.maneuverFeeOverride !== undefined
+          ? { maneuverFeeOverride: input.maneuverFeeOverride }
+          : {}),
+      },
+      { precomputedAvailability: availability },
+    );
 
     const hours = input.preReserveHours ?? 2;
     const expiresAt = new Date(Date.now() + hours * 3600 * 1000);
 
-    // 5. Insertar pedido en estado pre_reserved
+    // 5. Insertar pedido en estado pre_reserved con desglose físico en order_items + snapshot de paquetes
     const order = await tx.order.create({
       data: {
         tenantId: input.tenantId,
@@ -128,9 +204,13 @@ export async function createPreReservation(input: CreatePreReservationInput) {
         blockedUntil: quote.blockedUntil,
         expiresAt,
         eventAddress: input.eventAddress,
-        lat: input.lat ?? null,
-        lng: input.lng ?? null,
+        lat: normalizedLocation.lat,
+        lng: normalizedLocation.lng,
+        mapsUrl: normalizedLocation.mapsUrl,
+        locationSource: normalizedLocation.locationSource,
+        locationConfirmed: false,
         deliveryNotes: input.deliveryNotes ?? null,
+        packagesSnapshot: quote.packages as unknown as object,
         subtotalAmount: quote.subtotalAmount.toFixed(2),
         shippingFee: quote.shippingFee.toFixed(2),
         maneuverFee: quote.maneuverFee.toFixed(2),
@@ -138,11 +218,11 @@ export async function createPreReservation(input: CreatePreReservationInput) {
         balanceDue: quote.totalAmount.toFixed(2),
         idempotencyKey: input.idempotencyKey,
         items: {
-          create: quote.items.map((it) => ({
+          create: quote.physicalItems.map((it) => ({
             tenantId: input.tenantId,
             productId: it.productId,
-            quantity: it.quantity,
-            unitPrice: it.unitPrice.toFixed(2),
+            quantity: it.requestedQty,
+            unitPrice: it.dailyPrice.toFixed(2),
             daysBilled,
           })),
         },
@@ -159,6 +239,8 @@ export async function createPreReservation(input: CreatePreReservationInput) {
         metadata: {
           folio: order.folio,
           totalAmount: quote.totalAmount,
+          packagesCount: quote.packages.length,
+          locationSource: normalizedLocation.locationSource,
           expiresAt: expiresAt.toISOString(),
         },
       },
@@ -452,4 +534,308 @@ export async function expirePreReservation(tenantId: string, orderId: string): P
     });
     return true;
   });
+}
+
+const EDITABLE_LOCATION_STATUSES: OrderStatus[] = ["pre_reserved", "confirmed", "assigned"];
+
+export interface UpdateOrderLocationInput {
+  eventAddress?: string | undefined;
+  lat?: number | null | undefined;
+  lng?: number | null | undefined;
+  mapsUrl?: string | null | undefined;
+  deliveryNotes?: string | null | undefined;
+  locationConfirmed?: boolean | undefined;
+  locationSource?: LocationSource | undefined;
+}
+
+export async function updateOrderLocation(
+  tenantId: string,
+  orderId: string,
+  adminUserId: string,
+  input: UpdateOrderLocationInput,
+) {
+  // Si viene mapsUrl sin coordenadas nuevas, resolver fuera de la transacción de BD
+  let resolvedFromUrl: { lat: number; lng: number } | null = null;
+  const trimmedMapsUrl =
+    input.mapsUrl !== undefined ? (input.mapsUrl?.trim() ? input.mapsUrl.trim() : null) : undefined;
+
+  if (trimmedMapsUrl && input.lat === undefined && input.lng === undefined) {
+    resolvedFromUrl = await resolveMapsUrlCoords(trimmedMapsUrl);
+  }
+
+  return withTenantTx(tenantId, async (tx) => {
+    const existing = await tx.order.findUnique({ where: { id: orderId } });
+    if (!existing) {
+      throw new AppError(404, "ORDER_NOT_FOUND", "Pedido no encontrado");
+    }
+    if (!EDITABLE_LOCATION_STATUSES.includes(existing.status)) {
+      throw new AppError(
+        409,
+        "INVALID_STATUS",
+        `No se puede editar la ubicación de un pedido en estado ${existing.status}`,
+      );
+    }
+
+    let nextLat = input.lat !== undefined ? input.lat : existing.lat;
+    let nextLng = input.lng !== undefined ? input.lng : existing.lng;
+    let nextMapsUrl = trimmedMapsUrl !== undefined ? trimmedMapsUrl : existing.mapsUrl;
+
+    if (resolvedFromUrl) {
+      nextLat = resolvedFromUrl.lat;
+      nextLng = resolvedFromUrl.lng;
+    } else if (
+      (input.lat !== undefined || input.lng !== undefined) &&
+      trimmedMapsUrl === undefined &&
+      nextLat !== null &&
+      nextLng !== null
+    ) {
+      nextMapsUrl = buildGoogleMapsUrl(nextLat, nextLng);
+    }
+
+    let nextLocationSource: string = existing.locationSource;
+    if (input.locationSource !== undefined) {
+      nextLocationSource = input.locationSource;
+    } else if (trimmedMapsUrl) {
+      nextLocationSource = "maps_link";
+    } else if (
+      (input.lat !== undefined || input.lng !== undefined) &&
+      nextLat !== null &&
+      nextLng !== null
+    ) {
+      nextLocationSource = "pin_manual";
+    }
+
+    const confirmationPatch =
+      input.locationConfirmed === true
+        ? { locationConfirmed: true, locationConfirmedAt: new Date() }
+        : input.locationConfirmed === false
+          ? { locationConfirmed: false, locationConfirmedAt: null }
+          : {};
+
+    const updated = await tx.order.update({
+      where: { id: orderId },
+      data: {
+        ...(input.eventAddress !== undefined ? { eventAddress: input.eventAddress } : {}),
+        ...(input.deliveryNotes !== undefined ? { deliveryNotes: input.deliveryNotes } : {}),
+        lat: nextLat,
+        lng: nextLng,
+        mapsUrl: nextMapsUrl,
+        locationSource: nextLocationSource,
+        ...confirmationPatch,
+      },
+      include: {
+        customer: true,
+        items: { include: { product: true } },
+        fulfillments: {
+          orderBy: { createdAt: "desc" },
+          include: {
+            evidences: true,
+            vehicle: true,
+            employee: { select: { id: true, name: true, phone: true, email: true, role: true } },
+          },
+        },
+      },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        tenantId,
+        userId: adminUserId,
+        action: "ORDER_LOCATION_UPDATED",
+        entityType: "order",
+        entityId: orderId,
+        metadata: {
+          eventAddress: updated.eventAddress,
+          lat: updated.lat,
+          lng: updated.lng,
+          mapsUrl: updated.mapsUrl,
+          locationSource: updated.locationSource,
+          locationConfirmed: updated.locationConfirmed,
+        },
+      },
+    });
+
+    return updated;
+  });
+}
+
+function formatEventDateMx(date: Date): string {
+  return new Intl.DateTimeFormat("es-MX", {
+    timeZone: "America/Mexico_City",
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(date);
+}
+
+export async function sendOrderConfirmation(
+  tenantId: string,
+  orderId: string,
+  adminUserId: string,
+): Promise<{
+  sent: boolean;
+  channel: "whatsapp";
+  mode: "mock" | "live";
+  messagePreview: string;
+}> {
+  const order = await withTenantTx(tenantId, async (tx) => {
+    const found = await tx.order.findUnique({
+      where: { id: orderId },
+      include: {
+        customer: true,
+        items: { include: { product: { select: { id: true, name: true } } } },
+      },
+    });
+    if (!found) {
+      throw new AppError(404, "ORDER_NOT_FOUND", "Pedido no encontrado");
+    }
+    return found;
+  });
+
+  const packages = Array.isArray(order.packagesSnapshot)
+    ? (order.packagesSnapshot as unknown as QuotePackageLine[])
+    : [];
+
+  const lines: string[] = [
+    `Hola${order.customer.name ? ` ${order.customer.name}` : ""}, te compartimos el resumen de tu Pedido #${order.folio}:`,
+    `• Evento: ${formatEventDateMx(order.eventStart)} a ${formatEventDateMx(order.eventEnd)}`,
+  ];
+
+  if (packages.length > 0) {
+    const pkgSummary = packages
+      .map((p) => `${p.quantity}x ${p.packageName} ($${p.lineTotal.toFixed(2)})`)
+      .join(", ");
+    lines.push(`• Paquetes: ${pkgSummary}`);
+  }
+
+  if (order.items.length > 0) {
+    const itemsSummary = order.items
+      .map((it) => `${it.quantity}x ${it.product.name}`)
+      .join(", ");
+    lines.push(`• Artículos a entregar: ${itemsSummary}`);
+  }
+
+  lines.push(`• Total estimado: $${order.totalAmount} MXN`);
+  lines.push(`• Dirección: ${order.eventAddress}`);
+  if (order.deliveryNotes) {
+    lines.push(`• Referencias: ${order.deliveryNotes}`);
+  }
+  if (order.mapsUrl) {
+    lines.push(`• Mapa: ${order.mapsUrl}`);
+  }
+  lines.push(
+    "Por favor respóndenos si los datos y la ubicación son correctos, o envíanos cualquier corrección o tu ubicación por WhatsApp.",
+  );
+
+  const messagePreview = lines.join("\n");
+
+  const windowOpen = await isWithin24hWindow(tenantId, order.customer.waId);
+  if (windowOpen) {
+    await sendWhatsappText(tenantId, order.customer.waId, messagePreview);
+  } else {
+    await sendWhatsappUtilityTemplate(
+      tenantId,
+      order.customer.waId,
+      "order_location_confirmation",
+      "es_MX",
+      [
+        String(order.folio),
+        order.eventAddress,
+        order.mapsUrl ?? "Sin enlace de mapa",
+        `$${order.totalAmount} MXN`,
+      ],
+    );
+  }
+
+  await withTenantTx(tenantId, (tx) =>
+    tx.auditLog.create({
+      data: {
+        tenantId,
+        userId: adminUserId,
+        action: "ORDER_CONFIRMATION_SENT",
+        entityType: "order",
+        entityId: orderId,
+        metadata: {
+          waId: order.customer.waId,
+          channel: "whatsapp",
+          mode: env.WHATSAPP_MODE,
+          usedTemplate: !windowOpen,
+        },
+      },
+    }),
+  );
+
+  return {
+    sent: true,
+    channel: "whatsapp",
+    mode: env.WHATSAPP_MODE,
+    messagePreview,
+  };
+}
+
+export async function applyWhatsappLocationToActiveOrder(
+  tenantId: string,
+  waId: string,
+  location: {
+    latitude: number;
+    longitude: number;
+    name?: string | undefined;
+    address?: string | undefined;
+  },
+): Promise<{ updated: boolean; orderId?: string; folio?: number }> {
+  const mapsUrl = buildGoogleMapsUrl(location.latitude, location.longitude);
+
+  const updatedOrder = await withTenantTx(tenantId, async (tx) => {
+    const activeOrder = await tx.order.findFirst({
+      where: {
+        customer: { waId },
+        status: { in: ["pre_reserved", "confirmed"] },
+      },
+      orderBy: { createdAt: "desc" },
+    });
+
+    if (!activeOrder) return null;
+
+    const updated = await tx.order.update({
+      where: { id: activeOrder.id },
+      data: {
+        lat: location.latitude,
+        lng: location.longitude,
+        mapsUrl,
+        locationSource: "whatsapp_location",
+        locationConfirmed: true,
+        locationConfirmedAt: new Date(),
+      },
+    });
+
+    await tx.auditLog.create({
+      data: {
+        tenantId,
+        action: "ORDER_LOCATION_CONFIRMED_WHATSAPP",
+        entityType: "order",
+        entityId: activeOrder.id,
+        metadata: {
+          waId,
+          lat: location.latitude,
+          lng: location.longitude,
+          mapsUrl,
+          locationName: location.name ?? null,
+          locationAddress: location.address ?? null,
+        },
+      },
+    });
+
+    return updated;
+  });
+
+  if (!updatedOrder) {
+    return { updated: false };
+  }
+
+  await sendPushToTenantRole(tenantId, "admin", {
+    title: `Ubicación confirmada — Pedido #${updatedOrder.folio}`,
+    body: `El cliente envió su ubicación por WhatsApp (${location.name ?? location.address ?? `${location.latitude}, ${location.longitude}`}).`,
+    data: { orderId: updatedOrder.id, type: "location_confirmed" },
+  });
+
+  return { updated: true, orderId: updatedOrder.id, folio: updatedOrder.folio };
 }

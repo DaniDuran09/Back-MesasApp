@@ -10,7 +10,9 @@ import {
   closeOrderWithDamages,
   confirmOrder,
   createPreReservation,
+  sendOrderConfirmation,
   transitionOrderStatus,
+  updateOrderLocation,
 } from "./orders.service.js";
 
 const itemSchema = z.object({
@@ -18,8 +20,21 @@ const itemSchema = z.object({
   quantity: z.number().int().positive(),
 });
 
+const packageOrderSchema = z.object({
+  packageId: z.string().uuid(),
+  quantity: z.number().int().positive(),
+});
+
+const locationSourceSchema = z.enum([
+  "text_only",
+  "pin_manual",
+  "maps_link",
+  "whatsapp_location",
+]);
+
 const quoteBodySchema = z.object({
-  items: z.array(itemSchema).min(1),
+  items: z.array(itemSchema).default([]),
+  packages: z.array(packageOrderSchema).default([]),
   eventStart: z.coerce.date(),
   eventEnd: z.coerce.date(),
   postalCode: z.string().optional(),
@@ -27,17 +42,31 @@ const quoteBodySchema = z.object({
   extraKm: z.number().min(0).optional(),
   hasComplexManeuver: z.boolean().optional(),
   nightDelivery: z.boolean().optional(),
+  shippingFeeOverride: z.number().min(0).optional(),
+  maneuverFeeOverride: z.number().min(0).optional(),
 });
 
 const preReserveBodySchema = quoteBodySchema.extend({
   waId: z.string().min(8),
   customerName: z.string().min(2).optional(),
   eventAddress: z.string().min(5),
-  lat: z.number().optional(),
-  lng: z.number().optional(),
+  lat: z.number().min(-90).max(90).optional(),
+  lng: z.number().min(-180).max(180).optional(),
+  mapsUrl: z.string().url().max(1000).optional(),
+  locationSource: locationSourceSchema.optional(),
   deliveryNotes: z.string().optional(),
   quoteId: z.string().uuid().optional(),
   idempotencyKey: z.string().min(8),
+});
+
+const updateLocationBodySchema = z.object({
+  eventAddress: z.string().min(5).max(500).optional(),
+  lat: z.number().min(-90).max(90).nullable().optional(),
+  lng: z.number().min(-180).max(180).nullable().optional(),
+  mapsUrl: z.string().url().max(1000).nullable().optional(),
+  deliveryNotes: z.string().max(1000).nullable().optional(),
+  locationConfirmed: z.boolean().optional(),
+  locationSource: locationSourceSchema.optional(),
 });
 
 export async function ordersRoutes(app: FastifyInstance): Promise<void> {
@@ -104,11 +133,16 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
   });
 
   app.post("/api/v1/orders/quote", { preHandler: [requireAuth] }, async (request) => {
-    const { tenantId } = request.authUser!;
+    const { tenantId, role } = request.authUser!;
     const body = quoteBodySchema.parse(request.body);
-    const quote = await withTenantTx(tenantId, (tx) =>
+    if (body.items.length === 0 && body.packages.length === 0) {
+      throw new AppError(400, "EMPTY_ITEMS", "Se requiere al menos un producto o paquete");
+    }
+    const canOverrideFees = role === "admin" || role === "superadmin";
+    const { physicalItems: _physicalItems, ...quote } = await withTenantTx(tenantId, (tx) =>
       calculateAndSaveQuoteInTx(tx, tenantId, {
         items: body.items,
+        packages: body.packages,
         eventStart: body.eventStart,
         eventEnd: body.eventEnd,
         ...(body.postalCode ? { postalCode: body.postalCode } : {}),
@@ -118,6 +152,12 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
           ? { hasComplexManeuver: body.hasComplexManeuver }
           : {}),
         ...(body.nightDelivery !== undefined ? { nightDelivery: body.nightDelivery } : {}),
+        ...(canOverrideFees && body.shippingFeeOverride !== undefined
+          ? { shippingFeeOverride: body.shippingFeeOverride }
+          : {}),
+        ...(canOverrideFees && body.maneuverFeeOverride !== undefined
+          ? { maneuverFeeOverride: body.maneuverFeeOverride }
+          : {}),
       }),
     );
     return { quote };
@@ -129,10 +169,14 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
     async (request, reply) => {
       const { tenantId } = request.authUser!;
       const body = preReserveBodySchema.parse(request.body);
+      if (body.items.length === 0 && body.packages.length === 0) {
+        throw new AppError(400, "EMPTY_ITEMS", "Se requiere al menos un producto o paquete");
+      }
       const res = await createPreReservation({
         tenantId,
         waId: body.waId,
         items: body.items,
+        packages: body.packages,
         eventStart: body.eventStart,
         eventEnd: body.eventEnd,
         eventAddress: body.eventAddress,
@@ -140,12 +184,47 @@ export async function ordersRoutes(app: FastifyInstance): Promise<void> {
         ...(body.customerName ? { customerName: body.customerName } : {}),
         ...(body.lat !== undefined ? { lat: body.lat } : {}),
         ...(body.lng !== undefined ? { lng: body.lng } : {}),
+        ...(body.mapsUrl !== undefined ? { mapsUrl: body.mapsUrl } : {}),
+        ...(body.locationSource !== undefined ? { locationSource: body.locationSource } : {}),
         ...(body.deliveryNotes ? { deliveryNotes: body.deliveryNotes } : {}),
         ...(body.postalCode ? { postalCode: body.postalCode } : {}),
         ...(body.neighborhood ? { neighborhood: body.neighborhood } : {}),
+        ...(body.extraKm !== undefined ? { extraKm: body.extraKm } : {}),
+        ...(body.hasComplexManeuver !== undefined
+          ? { hasComplexManeuver: body.hasComplexManeuver }
+          : {}),
+        ...(body.nightDelivery !== undefined ? { nightDelivery: body.nightDelivery } : {}),
+        ...(body.shippingFeeOverride !== undefined
+          ? { shippingFeeOverride: body.shippingFeeOverride }
+          : {}),
+        ...(body.maneuverFeeOverride !== undefined
+          ? { maneuverFeeOverride: body.maneuverFeeOverride }
+          : {}),
         ...(body.quoteId ? { quoteId: body.quoteId } : {}),
       });
       return reply.code(res.deduplicated ? 200 : 201).send(res);
+    },
+  );
+
+  app.patch(
+    "/api/v1/orders/:id/location",
+    { preHandler: [requireRole("admin", "superadmin")] },
+    async (request) => {
+      const auth = request.authUser!;
+      const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+      const body = updateLocationBodySchema.parse(request.body);
+      const order = await updateOrderLocation(auth.tenantId, id, auth.userId, body);
+      return { order };
+    },
+  );
+
+  app.post(
+    "/api/v1/orders/:id/send-confirmation",
+    { preHandler: [requireRole("admin", "superadmin")] },
+    async (request) => {
+      const auth = request.authUser!;
+      const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+      return sendOrderConfirmation(auth.tenantId, id, auth.userId);
     },
   );
 
