@@ -78,6 +78,23 @@ const createUserSchema = z.object({
   email: z.string().trim().email("Correo inválido").optional().or(z.literal("")),
 });
 
+const updateTenantSettingsSchema = z.object({
+  defaultShippingFee: z.number().min(0).optional(),
+  defaultManeuverFee: z.number().min(0).optional(),
+  defaultNightDeliveryFee: z.number().min(0).optional(),
+  preReserveHours: z.number().int().min(1).max(72).optional(),
+  originAddress: z.string().max(500).nullable().optional(),
+});
+
+const TENANT_SETTINGS_SELECT = {
+  defaultShippingFee: true,
+  defaultManeuverFee: true,
+  defaultNightDeliveryFee: true,
+  preReserveHours: true,
+  currency: true,
+  originAddress: true,
+} as const;
+
 interface AuthLookupRow {
   id: string;
   tenant_id: string;
@@ -156,6 +173,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           slug: true,
           officialPhone: true,
           subscriptionStatus: true,
+          defaultShippingFee: true,
+          defaultManeuverFee: true,
+          defaultNightDeliveryFee: true,
         },
       });
 
@@ -241,9 +261,17 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       phone: user.phone,
     };
 
-    const [accessToken, refreshToken] = await Promise.all([
+    const [accessToken, refreshToken, tenantFees] = await Promise.all([
       signAccessToken(tokenPayload),
       signRefreshToken(tokenPayload),
+      prismaAdmin.tenant.findUnique({
+        where: { id: user.tenant_id },
+        select: {
+          defaultShippingFee: true,
+          defaultManeuverFee: true,
+          defaultNightDeliveryFee: true,
+        },
+      }),
     ]);
 
     return {
@@ -262,6 +290,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
           slug: user.tenant_slug,
           officialPhone: user.tenant_official_phone,
           subscriptionStatus: user.subscription_status,
+          defaultShippingFee: tenantFees?.defaultShippingFee ?? "0.00",
+          defaultManeuverFee: tenantFees?.defaultManeuverFee ?? "0.00",
+          defaultNightDeliveryFee: tenantFees?.defaultNightDeliveryFee ?? "0.00",
         },
       },
     };
@@ -311,6 +342,9 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
               slug: true,
               officialPhone: true,
               subscriptionStatus: true,
+              defaultShippingFee: true,
+              defaultManeuverFee: true,
+              defaultNightDeliveryFee: true,
             },
           },
         },
@@ -431,6 +465,77 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       });
 
       return reply.code(201).send({ user });
+    },
+  );
+
+  // Configuración de tarifas por defecto y operación del negocio (Tenant)
+  app.get(
+    "/api/v1/tenant/settings",
+    { preHandler: [requireRole("admin", "superadmin")] },
+    async (request) => {
+      const { tenantId } = request.authUser!;
+      const settings = await withTenantTx(tenantId, (tx) =>
+        tx.tenant.findUnique({
+          where: { id: tenantId },
+          select: TENANT_SETTINGS_SELECT,
+        }),
+      );
+      if (!settings) {
+        throw new AppError(404, "TENANT_NOT_FOUND", "Negocio no encontrado");
+      }
+      return { settings };
+    },
+  );
+
+  app.patch(
+    "/api/v1/tenant/settings",
+    { preHandler: [requireRole("admin", "superadmin")] },
+    async (request) => {
+      const { tenantId, userId } = request.authUser!;
+      const body = updateTenantSettingsSchema.parse(request.body);
+
+      const settings = await withTenantTx(tenantId, async (tx) => {
+        const updated = await tx.tenant.update({
+          where: { id: tenantId },
+          data: {
+            ...(body.defaultShippingFee !== undefined
+              ? { defaultShippingFee: body.defaultShippingFee.toFixed(2) }
+              : {}),
+            ...(body.defaultManeuverFee !== undefined
+              ? { defaultManeuverFee: body.defaultManeuverFee.toFixed(2) }
+              : {}),
+            ...(body.defaultNightDeliveryFee !== undefined
+              ? { defaultNightDeliveryFee: body.defaultNightDeliveryFee.toFixed(2) }
+              : {}),
+            ...(body.preReserveHours !== undefined
+              ? { preReserveHours: body.preReserveHours }
+              : {}),
+            ...(body.originAddress !== undefined ? { originAddress: body.originAddress } : {}),
+          },
+          select: TENANT_SETTINGS_SELECT,
+        });
+
+        await tx.auditLog.create({
+          data: {
+            tenantId,
+            userId,
+            action: "TENANT_SETTINGS_UPDATED",
+            entityType: "tenant",
+            entityId: tenantId,
+            metadata: {
+              defaultShippingFee: Number(updated.defaultShippingFee),
+              defaultManeuverFee: Number(updated.defaultManeuverFee),
+              defaultNightDeliveryFee: Number(updated.defaultNightDeliveryFee),
+              preReserveHours: updated.preReserveHours,
+              originAddress: updated.originAddress,
+            },
+          },
+        });
+
+        return updated;
+      });
+
+      return { settings };
     },
   );
 }
