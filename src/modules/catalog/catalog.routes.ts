@@ -3,6 +3,12 @@ import { z } from "zod";
 import { withTenantTx } from "../../shared/db/prisma.js";
 import { AppError } from "../../shared/errors/app-error.js";
 import { requireAuth, requireRole } from "../../shared/middlewares/auth.middleware.js";
+import {
+  createPackage,
+  getPackageById,
+  listPackages,
+  updatePackage,
+} from "./packages.service.js";
 
 const createProductSchema = z.object({
   sku: z.string().max(64).optional(),
@@ -34,6 +40,26 @@ const createVehicleSchema = z.object({
   model: z.string().min(2).max(120),
   capacityNotes: z.string().max(300).optional(),
   defaultDriverId: z.string().uuid().optional(),
+});
+
+const packageItemSchema = z.object({
+  productId: z.string().uuid(),
+  quantity: z.number().int().positive(),
+});
+
+const createPackageSchema = z.object({
+  name: z.string().min(2).max(160),
+  description: z.string().max(500).optional(),
+  dailyPrice: z.number().positive(),
+  items: z.array(packageItemSchema).min(1),
+});
+
+const updatePackageSchema = z.object({
+  name: z.string().min(2).max(160).optional(),
+  description: z.string().max(500).nullable().optional(),
+  dailyPrice: z.number().positive().optional(),
+  active: z.boolean().optional(),
+  items: z.array(packageItemSchema).min(1).optional(),
 });
 
 export async function catalogRoutes(app: FastifyInstance): Promise<void> {
@@ -186,6 +212,53 @@ export async function catalogRoutes(app: FastifyInstance): Promise<void> {
         }),
       );
       return reply.code(201).send({ vehicle });
+    },
+  );
+
+  app.get("/api/v1/catalog/packages", { preHandler: [requireAuth] }, async (request) => {
+    const { tenantId } = request.authUser!;
+    const query = z
+      .object({
+        search: z.string().optional(),
+        includeInactive: z.string().optional(),
+      })
+      .parse(request.query);
+
+    const packages = await listPackages(tenantId, {
+      ...(query.search ? { search: query.search } : {}),
+      includeInactive: query.includeInactive === "true",
+    });
+
+    return { packages };
+  });
+
+  app.get("/api/v1/catalog/packages/:id", { preHandler: [requireAuth] }, async (request) => {
+    const { tenantId } = request.authUser!;
+    const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+    const pkg = await getPackageById(tenantId, id);
+    return { package: pkg };
+  });
+
+  app.post(
+    "/api/v1/catalog/packages",
+    { preHandler: [requireRole("admin", "superadmin")] },
+    async (request, reply) => {
+      const { tenantId } = request.authUser!;
+      const body = createPackageSchema.parse(request.body);
+      const pkg = await createPackage(tenantId, body);
+      return reply.code(201).send({ package: pkg });
+    },
+  );
+
+  app.patch(
+    "/api/v1/catalog/packages/:id",
+    { preHandler: [requireRole("admin", "superadmin")] },
+    async (request) => {
+      const { tenantId } = request.authUser!;
+      const { id } = z.object({ id: z.string().uuid() }).parse(request.params);
+      const body = updatePackageSchema.parse(request.body);
+      const pkg = await updatePackage(tenantId, id, body);
+      return { package: pkg };
     },
   );
 }
